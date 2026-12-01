@@ -193,50 +193,12 @@ func (p *chunkPayloadData) unmarshal(raw []byte) error {
 	return nil
 }
 
-func (p *chunkPayloadData) marshal() ([]byte, error) { //nolint:cyclop
-	if p.isIData() { //nolint:nestif
-		payRaw := make([]byte, iDataHeaderSize+len(p.userData))
+func (p *chunkPayloadData) marshal() ([]byte, error) {
+	return p.appendTo(nil), nil
+}
 
-		binary.BigEndian.PutUint32(payRaw[0:], p.tsn)
-		binary.BigEndian.PutUint16(payRaw[4:], p.streamIdentifier)
-		binary.BigEndian.PutUint16(payRaw[6:], 0)
-		binary.BigEndian.PutUint32(payRaw[8:], p.messageIdentifier)
-		if p.beginningFragment {
-			binary.BigEndian.PutUint32(payRaw[12:], uint32(p.payloadType))
-		} else {
-			binary.BigEndian.PutUint32(payRaw[12:], p.fragmentSequenceNumber)
-		}
-		copy(payRaw[iDataHeaderSize:], p.userData)
-
-		flags := uint8(0)
-		if p.endingFragment {
-			flags = 1
-		}
-		if p.beginningFragment {
-			flags |= 1 << 1
-		}
-		if p.unordered {
-			flags |= 1 << 2
-		}
-		if p.immediateSack {
-			flags |= 1 << 3
-		}
-
-		p.chunkHeader.flags = flags
-		p.chunkHeader.typ = ctIData
-		p.chunkHeader.raw = payRaw
-
-		return p.chunkHeader.marshal()
-	}
-
-	payRaw := make([]byte, payloadDataHeaderSize+len(p.userData))
-
-	binary.BigEndian.PutUint32(payRaw[0:], p.tsn)
-	binary.BigEndian.PutUint16(payRaw[4:], p.streamIdentifier)
-	binary.BigEndian.PutUint16(payRaw[6:], p.streamSequenceNumber)
-	binary.BigEndian.PutUint32(payRaw[8:], uint32(p.payloadType))
-	copy(payRaw[payloadDataHeaderSize:], p.userData)
-
+// appendTo appends the chunk to b, copying the user data once.
+func (p *chunkPayloadData) appendTo(b []byte) []byte {
 	flags := uint8(0)
 	if p.endingFragment {
 		flags = 1
@@ -250,12 +212,32 @@ func (p *chunkPayloadData) marshal() ([]byte, error) { //nolint:cyclop
 	if p.immediateSack {
 		flags |= 1 << 3
 	}
-
 	p.chunkHeader.flags = flags
 	p.chunkHeader.typ = ctPayloadData
-	p.chunkHeader.raw = payRaw
+	headerSize := payloadDataHeaderSize
+	if p.isIData() {
+		p.chunkHeader.typ = ctIData
+		headerSize = iDataHeaderSize
+	}
 
-	return p.chunkHeader.marshal()
+	b = append(b, uint8(p.chunkHeader.typ), flags)
+	b = binary.BigEndian.AppendUint16(b, uint16(chunkHeaderSize+headerSize+len(p.userData))) //nolint:gosec // G115
+	b = binary.BigEndian.AppendUint32(b, p.tsn)
+	b = binary.BigEndian.AppendUint16(b, p.streamIdentifier)
+	if p.isIData() {
+		b = binary.BigEndian.AppendUint16(b, 0)
+		b = binary.BigEndian.AppendUint32(b, p.messageIdentifier)
+		if p.beginningFragment {
+			b = binary.BigEndian.AppendUint32(b, uint32(p.payloadType))
+		} else {
+			b = binary.BigEndian.AppendUint32(b, p.fragmentSequenceNumber)
+		}
+	} else {
+		b = binary.BigEndian.AppendUint16(b, p.streamSequenceNumber)
+		b = binary.BigEndian.AppendUint32(b, uint32(p.payloadType))
+	}
+
+	return append(b, p.userData...)
 }
 
 func (p *chunkPayloadData) check() (abort bool, err error) {
