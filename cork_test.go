@@ -61,27 +61,3 @@ func TestCorkBundlesMessages(t *testing.T) {
 		assert.Equal(t, msg, string(buf[:n]))
 	}
 }
-
-// A cork holds less than a full packet: once a packet's worth is waiting, it is sent.
-func TestCorkSendsFullPackets(t *testing.T) {
-	lim := test.TimeOut(5 * time.Second)
-	defer lim.Stop()
-
-	br := test.NewBridge()
-	a0, a1, err := createNewAssociationPair(br, ackModeNormal, 0)
-	require.NoError(t, err)
-	defer closeAssociationPair(br, a0, a1)
-	s0, _, err := establishSessionPair(br, a0, a1, 1)
-	require.NoError(t, err)
-
-	a0.Cork()
-	defer a0.Uncork()
-	_, err = s0.WriteSCTP(make([]byte, 100), PayloadTypeWebRTCBinary)
-	require.NoError(t, err)
-	time.Sleep(20 * time.Millisecond)
-	assert.Zero(t, br.Len(0), "a partial packet was sent")
-
-	_, err = s0.WriteSCTP(make([]byte, a0.maxPayloadSize), PayloadTypeWebRTCBinary)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return br.Len(0) > 0 }, time.Second, 5*time.Millisecond)
-}
