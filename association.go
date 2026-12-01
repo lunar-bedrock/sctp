@@ -1347,7 +1347,8 @@ func chunkMandatoryChecksum(cc []chunk) bool {
 // valid until the next gatherOutbound.
 func (a *Association) marshalPacket(p *packet) ([]byte, error) {
 	// Start a new block rather than grow this one, so earlier packets are never recopied.
-	if cap(a.outBuf)-len(a.outBuf) < int(a.mtu) {
+	// Above the block cap, a packet that does not fit grows the block once instead.
+	if cap(a.outBuf)-len(a.outBuf) < min(int(a.mtu), maxRetainedOutBuf) {
 		a.outBuf = make([]byte, 0, min(max(2*cap(a.outBuf), int(a.mtu)), maxRetainedOutBuf))
 	}
 	start := len(a.outBuf)
@@ -1367,7 +1368,7 @@ func (a *Association) needsChecksum(p *packet) bool {
 	return p.verificationTag != a.peerVerificationTag || !a.sendZeroChecksum || chunkMandatoryChecksum(p.chunks)
 }
 
-// maxRetainedOutBuf caps each marshal buffer block, and so what an association keeps between writes.
+// maxRetainedOutBuf caps each new marshal buffer block, and so what an association keeps between writes.
 const maxRetainedOutBuf = 64 << 10
 
 // traceEnabled reports whether f's sctp logger may print trace messages. A factory

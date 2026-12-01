@@ -64,9 +64,16 @@ func BenchmarkPacketGenerateChecksum(b *testing.B) {
 	}
 }
 
-// Marshalling an outbound DATA or SACK packet must not allocate once the buffer has grown.
+// Marshalling an outbound DATA or SACK packet must not allocate once the buffer has grown,
+// even with an MTU above the block cap.
 func TestMarshalPacketReusesBuffer(t *testing.T) {
-	assoc := createTestAssociation(t, Config{})
+	for _, mtu := range []uint32{0, maxRetainedOutBuf + 1} {
+		testMarshalPacketReusesBuffer(t, createTestAssociation(t, Config{MTU: mtu}))
+	}
+}
+
+func testMarshalPacketReusesBuffer(t *testing.T, assoc *Association) {
+	t.Helper()
 	data := &chunkPayloadData{tsn: 7, streamIdentifier: 1, payloadType: PayloadTypeWebRTCBinary, userData: make([]byte, 300)}
 	sack := &chunkSelectiveAck{cumulativeTSNAck: 6, gapAckBlocks: []gapAckBlock{{start: 2, end: 3}}}
 	for _, c := range []chunk{data, sack} {
