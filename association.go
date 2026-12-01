@@ -295,6 +295,8 @@ type Association struct {
 	inflightQueue           *payloadQueue
 	pendingQueue            *pendingQueue
 	controlQueue            *controlQueue
+	// outBuf backs the packets gatherOutbound returns; writeLoop writes them before the next gather reuses it.
+	outBuf                  []byte
 	mtu                     uint32
 	maxPayloadSize          uint32       // max DATA chunk payload size
 	srtt                    atomic.Value // type float64
@@ -384,6 +386,8 @@ type Association struct {
 
 	name string
 	log  logging.LeveledLogger
+	// traceOn is false when log drops trace messages, so hot paths skip boxing their arguments.
+	traceOn bool
 
 	// Adaptive burst mitigation variables
 	tlrActive            bool
@@ -861,6 +865,7 @@ func createAssociationFromConfigWithTsn(cfg *Config, tsn uint32) *Association {
 		silentError:             ErrSilentlyDiscard,
 		stats:                   &associationStats{},
 		log:                     cfg.LoggerFactory.NewLogger("sctp"),
+		traceOn:                 traceEnabled(cfg.LoggerFactory),
 		name:                    cfg.Name,
 		blockWrite:              cfg.BlockWrite,
 		writeNotify:             make(chan struct{}, 1),
@@ -1338,11 +1343,42 @@ func chunkMandatoryChecksum(cc []chunk) bool {
 	return false
 }
 
+// marshalPacket marshals p for writeLoop. The caller holds the lock; the bytes stay
+// valid until the next gatherOutbound.
 func (a *Association) marshalPacket(p *packet) ([]byte, error) {
+	start := len(a.outBuf)
+	buf, err := p.appendTo(a.outBuf, a.needsChecksum(p))
+	if err != nil {
+		return nil, err
+	}
+	a.outBuf = buf
+
+	return buf[start:len(buf):len(buf)], nil
+}
+
+func (a *Association) needsChecksum(p *packet) bool {
 	// Replies to a restarting peer cannot use the old peer's checksum negotiation.
 	// INIT and COOKIE ECHO also always carry a real CRC32c checksum.
 	// https://www.rfc-editor.org/rfc/rfc9653.html#section-5.2
-	return p.marshal(p.verificationTag != a.peerVerificationTag || !a.sendZeroChecksum || chunkMandatoryChecksum(p.chunks))
+	return p.verificationTag != a.peerVerificationTag || !a.sendZeroChecksum || chunkMandatoryChecksum(p.chunks)
+}
+
+// maxRetainedOutBuf caps the marshal buffer an association keeps between writes.
+const maxRetainedOutBuf = 64 << 10
+
+// traceEnabled reports whether f's sctp logger may print trace messages. A factory
+// it cannot inspect is assumed to.
+func traceEnabled(f logging.LoggerFactory) bool {
+	d, ok := f.(*logging.DefaultLoggerFactory)
+	if !ok {
+		return true
+	}
+	level, ok := d.ScopeLevels["sctp"]
+	if !ok {
+		level = d.DefaultLogLevel
+	}
+
+	return level >= logging.LogLevelTrace
 }
 
 func (a *Association) unmarshalPacket(raw []byte) (*packet, error) {
@@ -1769,6 +1805,12 @@ func (a *Association) gatherOutboundPriorityPackets() ([][]byte, bool, bool) {
 func (a *Association) gatherOutbound() ([][]byte, bool) {
 	a.lock.Lock()
 	defer a.lock.Unlock()
+
+	// writeLoop has written the previous round's packets.
+	a.outBuf = a.outBuf[:0]
+	if cap(a.outBuf) > maxRetainedOutBuf {
+		a.outBuf = nil
+	}
 
 	rawPackets, ok, terminal := a.gatherOutboundPriorityPackets()
 	if terminal {
@@ -3957,17 +3999,19 @@ func (a *Association) movePendingDataChunkToInflightQueue(chunkPayload *chunkPay
 
 	a.checkPartialReliabilityStatus(chunkPayload)
 
-	a.log.Tracef(
-		"[%s] sending ppi=%d tsn=%d ssn=%d sent=%d len=%d (%v,%v)",
-		a.name,
-		chunkPayload.payloadType,
-		chunkPayload.tsn,
-		chunkPayload.streamSequenceNumber,
-		chunkPayload.nSent,
-		len(chunkPayload.userData),
-		chunkPayload.beginningFragment,
-		chunkPayload.endingFragment,
-	)
+	if a.traceOn {
+		a.log.Tracef(
+			"[%s] sending ppi=%d tsn=%d ssn=%d sent=%d len=%d (%v,%v)",
+			a.name,
+			chunkPayload.payloadType,
+			chunkPayload.tsn,
+			chunkPayload.streamSequenceNumber,
+			chunkPayload.nSent,
+			len(chunkPayload.userData),
+			chunkPayload.beginningFragment,
+			chunkPayload.endingFragment,
+		)
+	}
 
 	a.inflightQueue.pushNoCheck(chunkPayload)
 

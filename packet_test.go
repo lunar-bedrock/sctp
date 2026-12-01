@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPacketUnmarshal(t *testing.T) {
@@ -59,5 +60,28 @@ func BenchmarkPacketGenerateChecksum(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		_ = generatePacketChecksum(data[:])
+	}
+}
+
+// Marshalling an outbound DATA or SACK packet must not allocate once the buffer has grown.
+func TestMarshalPacketReusesBuffer(t *testing.T) {
+	assoc := createTestAssociation(t, Config{})
+	data := &chunkPayloadData{tsn: 7, streamIdentifier: 1, payloadType: PayloadTypeWebRTCBinary, userData: make([]byte, 300)}
+	sack := &chunkSelectiveAck{cumulativeTSNAck: 6, gapAckBlocks: []gapAckBlock{{start: 2, end: 3}}}
+	for _, c := range []chunk{data, sack} {
+		p := assoc.createPacket([]chunk{c})
+		want, err := p.marshal(assoc.needsChecksum(p))
+		require.NoError(t, err)
+
+		var raw []byte
+		assoc.lock.Lock()
+		allocs := testing.AllocsPerRun(100, func() {
+			assoc.outBuf = assoc.outBuf[:0]
+			raw, err = assoc.marshalPacket(p)
+		})
+		assoc.lock.Unlock()
+		require.NoError(t, err)
+		assert.Equal(t, want, raw)
+		assert.Zero(t, allocs)
 	}
 }

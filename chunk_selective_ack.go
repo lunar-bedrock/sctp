@@ -111,26 +111,27 @@ func (s *chunkSelectiveAck) unmarshal(raw []byte) error {
 }
 
 func (s *chunkSelectiveAck) marshal() ([]byte, error) {
-	sackRaw := make([]byte, selectiveAckHeaderSize+(4*len(s.gapAckBlocks)+(4*len(s.duplicateTSN))))
-	binary.BigEndian.PutUint32(sackRaw[0:], s.cumulativeTSNAck)
-	binary.BigEndian.PutUint32(sackRaw[4:], s.advertisedReceiverWindowCredit)
-	binary.BigEndian.PutUint16(sackRaw[8:], uint16(len(s.gapAckBlocks)))  //nolint:gosec // G115
-	binary.BigEndian.PutUint16(sackRaw[10:], uint16(len(s.duplicateTSN))) //nolint:gosec // G115
-	offset := selectiveAckHeaderSize
+	return s.appendTo(nil), nil
+}
+
+func (s *chunkSelectiveAck) appendTo(b []byte) []byte {
+	s.chunkHeader.typ = ctSack
+	valueLength := selectiveAckHeaderSize + 4*len(s.gapAckBlocks) + 4*len(s.duplicateTSN)
+	b = append(b, uint8(ctSack), s.chunkHeader.flags)
+	b = binary.BigEndian.AppendUint16(b, uint16(chunkHeaderSize+valueLength)) //nolint:gosec // G115
+	b = binary.BigEndian.AppendUint32(b, s.cumulativeTSNAck)
+	b = binary.BigEndian.AppendUint32(b, s.advertisedReceiverWindowCredit)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(s.gapAckBlocks))) //nolint:gosec // G115
+	b = binary.BigEndian.AppendUint16(b, uint16(len(s.duplicateTSN))) //nolint:gosec // G115
 	for _, g := range s.gapAckBlocks {
-		binary.BigEndian.PutUint16(sackRaw[offset:], g.start)
-		binary.BigEndian.PutUint16(sackRaw[offset+2:], g.end)
-		offset += 4
+		b = binary.BigEndian.AppendUint16(b, g.start)
+		b = binary.BigEndian.AppendUint16(b, g.end)
 	}
 	for _, t := range s.duplicateTSN {
-		binary.BigEndian.PutUint32(sackRaw[offset:], t)
-		offset += 4
+		b = binary.BigEndian.AppendUint32(b, t)
 	}
 
-	s.chunkHeader.typ = ctSack
-	s.chunkHeader.raw = sackRaw
-
-	return s.chunkHeader.marshal()
+	return b
 }
 
 func (s *chunkSelectiveAck) check() (abort bool, err error) {
