@@ -61,3 +61,26 @@ func TestCorkBundlesMessages(t *testing.T) {
 		assert.Equal(t, msg, string(buf[:n]))
 	}
 }
+
+// With blocking writes, a second write while corked must not wait forever for the first to drain.
+func TestCorkBlockWriteKeepsDraining(t *testing.T) {
+	checkGoroutineLeaks(t)
+
+	conn1, conn2 := createUDPConnPair()
+	a1, a2, err := createAssociationPairWithConfig(conn1, conn2, Config{BlockWrite: true})
+	require.NoError(t, err)
+	defer noErrorClose(t, a2.Close)
+	defer noErrorClose(t, a1.Close)
+
+	s1, err := a1.OpenStream(1, PayloadTypeWebRTCBinary)
+	require.NoError(t, err)
+	defer noErrorClose(t, s1.Close)
+
+	a1.Cork()
+	require.NoError(t, s1.SetWriteDeadline(time.Now().Add(time.Second)))
+	for _, msg := range []string{"a", "bb"} {
+		_, err = s1.WriteSCTP([]byte(msg), PayloadTypeWebRTCBinary)
+		require.NoError(t, err)
+	}
+	a1.Uncork()
+}

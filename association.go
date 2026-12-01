@@ -4257,7 +4257,7 @@ func (a *Association) sendPayloadData(ctx context.Context, chunks []*chunkPayloa
 	}
 
 	a.lock.Unlock()
-	if !a.corked.Load() {
+	if a.blockWrite || !a.corked.Load() {
 		a.awakeWriteLoop()
 	}
 
@@ -4265,6 +4265,7 @@ func (a *Association) sendPayloadData(ctx context.Context, chunks []*chunkPayloa
 }
 
 // Cork holds new DATA until Uncork or any other writeLoop wake-up, so it can share packets.
+// It has no effect with BlockWrite, where each write waits for the previous one to drain.
 func (a *Association) Cork() {
 	a.corked.Store(true)
 }
