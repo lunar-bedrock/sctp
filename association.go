@@ -297,6 +297,7 @@ type Association struct {
 	controlQueue            *controlQueue
 	// outBuf backs the packets gatherOutbound returns; writeLoop writes them before the next gather reuses it.
 	outBuf                  []byte
+	corked                  bool // new DATA waits for Uncork
 	mtu                     uint32
 	maxPayloadSize          uint32       // max DATA chunk payload size
 	srtt                    atomic.Value // type float64
@@ -4253,10 +4254,32 @@ func (a *Association) sendPayloadData(ctx context.Context, chunks []*chunkPayloa
 		a.pendingQueue.push(c)
 	}
 
+	corked := a.corked
 	a.lock.Unlock()
-	a.awakeWriteLoop()
+	if !corked {
+		a.awakeWriteLoop()
+	}
 
 	return nil
+}
+
+// Cork holds new DATA until Uncork, so the messages written meanwhile can share packets.
+// It only skips waking writeLoop: anything else that wakes it sends the held DATA too.
+func (a *Association) Cork() {
+	a.lock.Lock()
+	a.corked = true
+	a.lock.Unlock()
+}
+
+// Uncork sends the DATA held since Cork.
+func (a *Association) Uncork() {
+	a.lock.Lock()
+	corked := a.corked
+	a.corked = false
+	a.lock.Unlock()
+	if corked {
+		a.awakeWriteLoop()
+	}
 }
 
 // The caller should hold the lock.
