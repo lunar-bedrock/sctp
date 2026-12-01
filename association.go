@@ -1346,6 +1346,7 @@ func chunkMandatoryChecksum(cc []chunk) bool {
 // marshalPacket marshals p for writeLoop. The caller holds the lock; the bytes stay
 // valid until the next gatherOutbound.
 func (a *Association) marshalPacket(p *packet) ([]byte, error) {
+	countSent(p)
 	// Start a new block rather than grow this one, so earlier packets are never recopied.
 	// Above the block cap, a packet that does not fit grows the block once instead.
 	if cap(a.outBuf)-len(a.outBuf) < min(int(a.mtu), maxRetainedOutBuf) {
@@ -1414,6 +1415,7 @@ func (a *Association) handleInbound(raw []byte) error {
 		return nil
 	}
 
+	countReceived(pkt)
 	a.handleChunksStart()
 
 	for _, c := range pkt.chunks {
