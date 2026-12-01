@@ -4,6 +4,7 @@
 package sctp
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,9 +64,16 @@ func BenchmarkPacketGenerateChecksum(b *testing.B) {
 	}
 }
 
-// Marshalling an outbound DATA or SACK packet must not allocate once the buffer has grown.
+// Marshalling an outbound DATA or SACK packet must not allocate once the buffer has grown,
+// even with an MTU above the block cap.
 func TestMarshalPacketReusesBuffer(t *testing.T) {
-	assoc := createTestAssociation(t, Config{})
+	for _, mtu := range []uint32{0, maxRetainedOutBuf + 1} {
+		testMarshalPacketReusesBuffer(t, createTestAssociation(t, Config{MTU: mtu}))
+	}
+}
+
+func testMarshalPacketReusesBuffer(t *testing.T, assoc *Association) {
+	t.Helper()
 	data := &chunkPayloadData{tsn: 7, streamIdentifier: 1, payloadType: PayloadTypeWebRTCBinary, userData: make([]byte, 300)}
 	sack := &chunkSelectiveAck{cumulativeTSNAck: 6, gapAckBlocks: []gapAckBlock{{start: 2, end: 3}}}
 	for _, c := range []chunk{data, sack} {
@@ -84,4 +92,30 @@ func TestMarshalPacketReusesBuffer(t *testing.T) {
 		assert.Equal(t, want, raw)
 		assert.Zero(t, allocs)
 	}
+}
+
+// A send round larger than the retained buffer must not recopy packets it already marshalled.
+func TestMarshalPacketLargeRoundCopiesOnce(t *testing.T) {
+	assoc := createTestAssociation(t, Config{})
+	p := assoc.createPacket([]chunk{&chunkPayloadData{tsn: 7, userData: make([]byte, 1100)}})
+	const packets = 200
+	round := func() (allocated, written uint64) {
+		assoc.gatherOutbound()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		assoc.lock.Lock()
+		for range packets {
+			raw, err := assoc.marshalPacket(p)
+			require.NoError(t, err)
+			written += uint64(len(raw))
+		}
+		assoc.lock.Unlock()
+		runtime.ReadMemStats(&after)
+
+		return after.TotalAlloc - before.TotalAlloc, written
+	}
+
+	round()
+	allocated, written := round()
+	assert.Less(t, allocated, written*3/2)
 }

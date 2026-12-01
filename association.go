@@ -1347,6 +1347,11 @@ func chunkMandatoryChecksum(cc []chunk) bool {
 // marshalPacket marshals p for writeLoop. The caller holds the lock; the bytes stay
 // valid until the next gatherOutbound.
 func (a *Association) marshalPacket(p *packet) ([]byte, error) {
+	// Start a new block rather than grow this one, so earlier packets are never recopied.
+	// Above the block cap, a packet that does not fit grows the block once instead.
+	if cap(a.outBuf)-len(a.outBuf) < min(int(a.mtu), maxRetainedOutBuf) {
+		a.outBuf = make([]byte, 0, min(max(2*cap(a.outBuf), int(a.mtu)), maxRetainedOutBuf))
+	}
 	start := len(a.outBuf)
 	buf, err := p.appendTo(a.outBuf, a.needsChecksum(p))
 	if err != nil {
@@ -1364,7 +1369,7 @@ func (a *Association) needsChecksum(p *packet) bool {
 	return p.verificationTag != a.peerVerificationTag || !a.sendZeroChecksum || chunkMandatoryChecksum(p.chunks)
 }
 
-// maxRetainedOutBuf caps the marshal buffer an association keeps between writes.
+// maxRetainedOutBuf caps each new marshal buffer block, and so what an association keeps between writes.
 const maxRetainedOutBuf = 64 << 10
 
 // traceEnabled reports whether f's sctp logger may print trace messages. A factory
@@ -1809,9 +1814,6 @@ func (a *Association) gatherOutbound() ([][]byte, bool) {
 
 	// writeLoop has written the previous round's packets.
 	a.outBuf = a.outBuf[:0]
-	if cap(a.outBuf) > maxRetainedOutBuf {
-		a.outBuf = nil
-	}
 
 	rawPackets, ok, terminal := a.gatherOutboundPriorityPackets()
 	if terminal {
