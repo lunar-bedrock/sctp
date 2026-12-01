@@ -108,3 +108,24 @@ func TestCorkSendsFullPackets(t *testing.T) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return br.Len(0) > 0 }, time.Second, 5*time.Millisecond)
 }
+
+// Chunk headers count toward the cork's packet: a burst of tiny messages is sent once it fills one.
+func TestCorkCountsChunkHeaders(t *testing.T) {
+	lim := test.TimeOut(5 * time.Second)
+	defer lim.Stop()
+
+	br := test.NewBridge()
+	a0, a1, err := createNewAssociationPair(br, ackModeNormal, 0)
+	require.NoError(t, err)
+	defer closeAssociationPair(br, a0, a1)
+	s0, _, err := establishSessionPair(br, a0, a1, 1)
+	require.NoError(t, err)
+
+	a0.Cork()
+	defer a0.Uncork()
+	for range 120 {
+		_, err = s0.WriteSCTP([]byte{1}, PayloadTypeWebRTCBinary)
+		require.NoError(t, err)
+	}
+	require.Eventually(t, func() bool { return br.Len(0) > 0 }, time.Second, 5*time.Millisecond)
+}
