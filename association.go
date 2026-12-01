@@ -1339,6 +1339,7 @@ func chunkMandatoryChecksum(cc []chunk) bool {
 }
 
 func (a *Association) marshalPacket(p *packet) ([]byte, error) {
+	countSent(p)
 	// Replies to a restarting peer cannot use the old peer's checksum negotiation.
 	// INIT and COOKIE ECHO also always carry a real CRC32c checksum.
 	// https://www.rfc-editor.org/rfc/rfc9653.html#section-5.2
@@ -1373,6 +1374,7 @@ func (a *Association) handleInbound(raw []byte) error {
 		return nil
 	}
 
+	countReceived(pkt)
 	a.handleChunksStart()
 
 	for _, c := range pkt.chunks {
