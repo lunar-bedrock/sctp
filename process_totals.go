@@ -17,7 +17,7 @@ type Totals struct {
 	SACKsReceived           uint64
 }
 
-var processTotals struct {
+var processTotals struct { // nolint:gochecknoglobals
 	packetsSent, packetsSentWithNewData, packetsReceived        atomic.Uint64
 	dataChunksSent, dataChunksRetransmitted, dataChunksReceived atomic.Uint64
 	sacksSent, sacksReceived                                    atomic.Uint64
