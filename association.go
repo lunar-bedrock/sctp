@@ -4256,8 +4256,11 @@ func (a *Association) sendPayloadData(ctx context.Context, chunks []*chunkPayloa
 		a.pendingQueue.push(c)
 	}
 
+	// A cork holds less than a packet: a full packet gains nothing from waiting, and a long
+	// burst must not pile up behind it.
+	hold := !a.blockWrite && a.corked.Load() && a.pendingQueue.getNumBytes() < int(a.maxPayloadSize)
 	a.lock.Unlock()
-	if a.blockWrite || !a.corked.Load() {
+	if !hold {
 		a.awakeWriteLoop()
 	}
 
@@ -4265,7 +4268,8 @@ func (a *Association) sendPayloadData(ctx context.Context, chunks []*chunkPayloa
 }
 
 // Cork holds new DATA until Uncork or any other writeLoop wake-up, so it can share packets.
-// It has no effect with BlockWrite, where each write waits for the previous one to drain.
+// Like TCP_CORK it holds less than a full packet. It has no effect with BlockWrite, where
+// each write waits for the previous one to drain.
 func (a *Association) Cork() {
 	a.corked.Store(true)
 }
