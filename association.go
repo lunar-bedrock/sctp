@@ -4267,16 +4267,17 @@ func (a *Association) sendPayloadData(ctx context.Context, chunks []*chunkPayloa
 	return nil
 }
 
-// corkHolds reports whether new DATA waits for Uncork. A cork holds less than a packet,
-// counting each chunk's header and padding: a full packet gains nothing from waiting, and a
-// long burst must not pile up behind it. The caller holds the lock.
+// corkHolds reports whether new DATA waits for Uncork. A cork holds only while one more
+// 1-byte chunk would still fit, counting each chunk's header and worst-case padding: a full
+// packet gains nothing from waiting, and a long burst must not pile up behind it. The caller
+// holds the lock.
 func (a *Association) corkHolds() bool {
 	if a.blockWrite || !a.corked.Load() {
 		return false
 	}
 	perChunk := int(payloadDataChunkHeaderSize(a.useInterleaving)) + 3
 
-	return a.pendingQueue.getNumBytes()+a.pendingQueue.size()*perChunk < int(a.mtu-commonHeaderSize)
+	return a.pendingQueue.getNumBytes()+(a.pendingQueue.size()+1)*perChunk < int(a.mtu-commonHeaderSize)
 }
 
 // Cork holds new DATA until Uncork or any other writeLoop wake-up, so it can share packets.
