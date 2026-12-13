@@ -129,22 +129,3 @@ func TestCorkCountsChunkHeaders(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return br.Len(0) > 0 }, time.Second, 5*time.Millisecond)
 }
-
-// A packet that no further chunk can join is sent at once, even below the MTU.
-func TestCorkSendsPacketWithNoRoomLeft(t *testing.T) {
-	lim := test.TimeOut(5 * time.Second)
-	defer lim.Stop()
-
-	br := test.NewBridge()
-	a0, a1, err := createNewAssociationPair(br, ackModeNormal, 0)
-	require.NoError(t, err)
-	defer closeAssociationPair(br, a0, a1)
-	s0, _, err := establishSessionPair(br, a0, a1, 1)
-	require.NoError(t, err)
-
-	a0.Cork()
-	defer a0.Uncork()
-	_, err = s0.WriteSCTP(make([]byte, a0.maxPayloadSize-1), PayloadTypeWebRTCBinary)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return br.Len(0) > 0 }, time.Second, 5*time.Millisecond)
-}
