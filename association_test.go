@@ -632,7 +632,7 @@ func marshalPayloadPacketFromAssociation(t *testing.T, assoc *Association, iData
 		chunks:          []chunk{payload},
 	}
 
-	raw, err := assoc.marshalPacket(p)
+	raw, err := p.marshal(assoc.needsChecksum(p))
 	require.NoError(t, err)
 
 	return raw
@@ -648,7 +648,7 @@ func marshalChunkPacketFromAssociation(t *testing.T, a *Association, c chunk) []
 		chunks:          []chunk{c},
 	}
 
-	raw, err := a.marshalPacket(p)
+	raw, err := p.marshal(a.needsChecksum(p))
 	require.NoError(t, err)
 
 	return raw
@@ -4673,7 +4673,8 @@ func TestAssocAbort(t *testing.T) {
 			errorCauseHeader: errorCauseHeader{code: protocolViolation},
 		}},
 	}
-	packet, err := a0.marshalPacket(a0.createPacket([]chunk{abort}))
+	abortPacket := a0.createPacket([]chunk{abort})
+	packet, err := abortPacket.marshal(a0.needsChecksum(abortPacket))
 	assert.NoError(t, err)
 
 	_, remoteStream, err := establishSessionPair(br, a0, a1, si)
@@ -5133,7 +5134,8 @@ func (c *dumbConn2) Write(b []byte) (int, error) {
 	if closed {
 		return 0, &net.OpError{Op: "write", Net: "udp", Addr: c.remoteAddr, Err: net.ErrClosed}
 	}
-	c.remoteInboundHandler(b)
+	// io.Writer forbids keeping b; the association reuses it.
+	c.remoteInboundHandler(append([]byte(nil), b...))
 
 	return len(b), nil
 }
@@ -6081,7 +6083,7 @@ func TestAssociation_HandlePacketInCookieWaitState(t *testing.T) {
 				}()
 			}
 
-			packet, err := assoc.marshalPacket(testCase.inputPacket)
+			packet, err := testCase.inputPacket.marshal(assoc.needsChecksum(testCase.inputPacket))
 			assert.NoError(t, err)
 			_, err = charlieConn.Write(packet)
 			assert.NoError(t, err)

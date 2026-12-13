@@ -171,27 +171,36 @@ func (p *packet) unmarshal(doChecksum bool, raw []byte) error { //nolint:cyclop
 	return nil
 }
 
+// chunkAppender is a chunk that appends itself to a packet buffer without an
+// intermediate copy.
+type chunkAppender interface {
+	appendTo(b []byte) []byte
+}
+
 func (p *packet) marshal(doChecksum bool) ([]byte, error) {
-	raw := make([]byte, packetHeaderSize)
+	return p.appendTo(nil, doChecksum)
+}
 
-	// Populate static headers
+// appendTo appends the packet to b. The packet's bytes start at len(b).
+func (p *packet) appendTo(b []byte, doChecksum bool) ([]byte, error) {
+	start := len(b)
+	b = binary.BigEndian.AppendUint16(b, p.sourcePort)
+	b = binary.BigEndian.AppendUint16(b, p.destinationPort)
+	b = binary.BigEndian.AppendUint32(b, p.verificationTag)
 	// 8-12 is Checksum which will be populated when packet is complete
-	binary.BigEndian.PutUint16(raw[0:], p.sourcePort)
-	binary.BigEndian.PutUint16(raw[2:], p.destinationPort)
-	binary.BigEndian.PutUint32(raw[4:], p.verificationTag)
+	b = append(b, fourZeroes[:]...)
 
-	// Populate chunks
 	for _, c := range p.chunks {
-		chunkRaw, err := c.marshal()
-		if err != nil {
-			return nil, err
+		if a, ok := c.(chunkAppender); ok {
+			b = a.appendTo(b)
+		} else {
+			chunkRaw, err := c.marshal()
+			if err != nil {
+				return b[:start], err
+			}
+			b = append(b, chunkRaw...)
 		}
-		raw = append(raw, chunkRaw...) //nolint:makezero // todo:fix
-
-		paddingNeeded := getPadding(len(raw))
-		if paddingNeeded != 0 {
-			raw = append(raw, make([]byte, paddingNeeded)...) //nolint:makezero // todo:fix
-		}
+		b = append(b, fourZeroes[:getPadding(len(b)-start)]...)
 	}
 
 	if doChecksum {
@@ -201,10 +210,11 @@ func (p *packet) marshal(doChecksum bool) ([]byte, error) {
 		//
 		// Use LittleEndian.PutUint32 to avoid flipping the bytes in to
 		// the spec compliant checksum order
+		raw := b[start:]
 		binary.LittleEndian.PutUint32(raw[8:], generatePacketChecksum(raw))
 	}
 
-	return raw, nil
+	return b, nil
 }
 
 func generatePacketChecksum(raw []byte) (sum uint32) {

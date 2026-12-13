@@ -453,7 +453,9 @@ func (s *Stream) packetize(raw []byte, ppi PayloadProtocolIdentifier) ([]*chunkP
 	}
 
 	s.bufferedAmount += uint64(len(raw))
-	s.log.Tracef("[%s] bufferedAmount = %d", s.name, s.bufferedAmount)
+	if s.association.traceOn {
+		s.log.Tracef("[%s] bufferedAmount = %d", s.name, s.bufferedAmount)
+	}
 
 	return chunks, unordered
 }
