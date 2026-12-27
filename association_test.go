@@ -286,22 +286,12 @@ func (c *dumbConn) SetWriteDeadline(time.Time) error {
 }
 
 //nolint:cyclop
-func createNewAssociationPair(
-	br *test.Bridge,
-	ackMode int,
-	recvBufSize uint32,
-) (*Association, *Association, error) {
+func createNewAssociationPair(br *test.Bridge, ackMode int, recvBufSize uint32) (*Association, *Association, error) {
 	return createNewAssociationPairWithInterleaving(br, ackMode, recvBufSize, false, false)
 }
 
 //nolint:cyclop
-func createNewAssociationPairWithInterleaving(
-	br *test.Bridge,
-	ackMode int,
-	recvBufSize uint32,
-	clientInterleaving bool,
-	serverInterleaving bool,
-) (*Association, *Association, error) {
+func createNewAssociationPairWithInterleaving(br *test.Bridge, ackMode int, recvBufSize uint32, clientInterleaving bool, serverInterleaving bool) (*Association, *Association, error) {
 	c0 := br.GetConn0()
 	c1 := br.GetConn1()
 
@@ -316,12 +306,7 @@ func createNewAssociationPairWithInterleaving(
 	ch := make(chan result, 2)
 
 	go func() {
-		opts := []ClientOption{
-			WithName("a0"),
-			WithNetConn(c0),
-			WithLoggerFactory(loggerFactory),
-			WithEnableInterleaving(clientInterleaving),
-		}
+		opts := []ClientOption{WithName("a0"), WithNetConn(c0), WithLoggerFactory(loggerFactory), WithEnableInterleaving(clientInterleaving)}
 		if recvBufSize != 0 {
 			opts = append(opts, WithMaxReceiveBufferSize(recvBufSize))
 		}
@@ -331,12 +316,7 @@ func createNewAssociationPairWithInterleaving(
 	}()
 
 	go func() {
-		opts := []ServerOption{
-			WithName("a1"),
-			WithNetConn(c1),
-			WithLoggerFactory(loggerFactory),
-			WithEnableInterleaving(serverInterleaving),
-		}
+		opts := []ServerOption{WithName("a1"), WithNetConn(c1), WithLoggerFactory(loggerFactory), WithEnableInterleaving(serverInterleaving)}
 		if recvBufSize != 0 {
 			opts = append(opts, WithMaxReceiveBufferSize(recvBufSize))
 		}
@@ -654,13 +634,7 @@ func marshalChunkPacketFromAssociation(t *testing.T, a *Association, c chunk) []
 	return raw
 }
 
-func requireProtocolViolationAbort(
-	t *testing.T,
-	br *test.Bridge,
-	assoc *Association,
-	reasons <-chan string,
-	expectedReason string,
-) {
+func requireProtocolViolationAbort(t *testing.T, br *test.Bridge, assoc *Association, reasons <-chan string, expectedReason string) {
 	t.Helper()
 
 	timer := time.NewTimer(time.Second)
@@ -713,13 +687,7 @@ func TestAssociationPRForwardTSNChunkTypeMatchesInterleaving(t *testing.T) {
 
 			const si uint16 = 1
 			br := test.NewBridge()
-			a0, a1, err := createNewAssociationPairWithInterleaving(
-				br,
-				ackModeNoDelay,
-				0,
-				tt.enableInterleaving,
-				tt.enableInterleaving,
-			)
+			a0, a1, err := createNewAssociationPairWithInterleaving(br, ackModeNoDelay, 0, tt.enableInterleaving, tt.enableInterleaving)
 			require.NoError(t, err, "failed to create associations")
 			defer closeAssociationPair(br, a0, a1)
 
@@ -800,13 +768,7 @@ func TestAssociationInterleavingNegotiationPayloadChunkType(t *testing.T) {
 			const msg = "ABC"
 			br := test.NewBridge()
 
-			a0, a1, err := createNewAssociationPairWithInterleaving(
-				br,
-				ackModeNoDelay,
-				0,
-				tt.clientInterleaving,
-				tt.serverInterleaving,
-			)
+			a0, a1, err := createNewAssociationPairWithInterleaving(br, ackModeNoDelay, 0, tt.clientInterleaving, tt.serverInterleaving)
 			require.NoError(t, err, "failed to create associations")
 			defer closeAssociationPair(br, a0, a1)
 
@@ -924,19 +886,225 @@ func TestAssociationInterleavingProtocolViolationWrongPayloadChunkType(t *testin
 			defer lim.Stop()
 
 			br := test.NewBridge()
-			a0, a1, err := createNewAssociationPairWithInterleaving(
-				br,
-				ackModeNoDelay,
-				0,
-				tt.clientInterleaving,
-				tt.serverInterleaving,
-			)
+			a0, a1, err := createNewAssociationPairWithInterleaving(br, ackModeNoDelay, 0, tt.clientInterleaving, tt.serverInterleaving)
 			require.NoError(t, err, "failed to create associations")
 			defer closeAssociationPair(br, a0, a1)
 
 			reasons := captureProtocolViolationAborts(br, 1)
 			require.True(t, br.Push(marshalPayloadPacketFromAssociation(t, a0, tt.sendIData), 0))
 			requireProtocolViolationAbort(t, br, a1, reasons, tt.expectedAbortReason)
+		})
+	}
+}
+
+// marshalEmptyPayloadPacket builds a packet with a single DATA or I-DATA chunk
+// that carries no user data.
+func marshalEmptyPayloadPacket(
+	t *testing.T, sourcePort, destinationPort uint16, verificationTag uint32, iData bool, tsn uint32,
+) []byte {
+	t.Helper()
+
+	return marshalRawPacket(t, sourcePort, destinationPort, verificationTag, emptyPayloadChunk(t, iData, tsn))
+}
+
+// captureAbortCauses reports the marshaled error causes of every ABORT sent by fromID.
+func captureAbortCauses(t *testing.T, br *test.Bridge, fromID int) <-chan []byte {
+	t.Helper()
+
+	causes := make(chan []byte, 4)
+	br.Filter(fromID, func(raw []byte) bool {
+		p := &packet{}
+		if err := p.unmarshal(true, raw); err != nil {
+			return true
+		}
+		for _, c := range p.chunks {
+			abort, ok := c.(*chunkAbort)
+			if !ok {
+				continue
+			}
+			for _, cause := range abort.errorCauses {
+				causeRaw, err := cause.marshal()
+				if err != nil {
+					continue
+				}
+				select {
+				case causes <- causeRaw:
+				default:
+				}
+			}
+		}
+
+		return true
+	})
+
+	return causes
+}
+
+func TestAssociationAbortsOnEmptyUserData(t *testing.T) {
+	const tsn uint32 = 0x01020304
+	// RFC 9260 section 3.3.10.9: No User Data (9), length 8, TSN of the empty chunk.
+	expectedCause := []byte{0x00, 0x09, 0x00, 0x08, 0x01, 0x02, 0x03, 0x04}
+
+	for name, iData := range map[string]bool{"DATA": false, "I-DATA": true} {
+		t.Run(name, func(t *testing.T) {
+			lim := test.TimeOut(time.Second * 10)
+			defer lim.Stop()
+
+			br := test.NewBridge()
+			a0, a1, err := createNewAssociationPairWithInterleaving(br, ackModeNoDelay, 0, iData, iData)
+			require.NoError(t, err, "failed to create associations")
+			defer closeAssociationPair(br, a0, a1)
+
+			causes := captureAbortCauses(t, br, 1)
+			require.True(t, br.Push(
+				marshalEmptyPayloadPacket(t, a0.sourcePort, a0.destinationPort, a0.peerVerificationTag, iData, tsn), 0,
+			))
+
+			timer := time.NewTimer(time.Second)
+			defer timer.Stop()
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+
+			for {
+				select {
+				case cause := <-causes:
+					require.Equal(t, expectedCause, cause)
+
+					return
+				case <-ticker.C:
+					br.Tick()
+				case <-timer.C:
+					require.Fail(t, "timed out waiting for No User Data abort")
+
+					return
+				}
+			}
+		})
+	}
+}
+
+func TestAssociationEmptyUserDataAbortConditions(t *testing.T) {
+	const (
+		localPort  uint16 = 5000
+		peerPort   uint16 = 5001
+		localTag   uint32 = 0x11111111
+		foreignTag uint32 = 0x22222222
+	)
+
+	tests := []struct {
+		name            string
+		state           uint32
+		verificationTag uint32
+		expectAbort     bool
+	}{
+		{name: "established", state: established, verificationTag: localTag, expectAbort: true},
+		{name: "wrong verification tag", state: established, verificationTag: foreignTag},
+		{name: "before established", state: cookieEchoed, verificationTag: localTag},
+		{name: "shutdown received", state: shutdownReceived, verificationTag: localTag},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assoc := createTestAssociation(t, Config{})
+			assoc.sourcePort = localPort
+			assoc.destinationPort = peerPort
+			assoc.myVerificationTag = localTag
+			assoc.setState(tt.state)
+
+			raw := marshalEmptyPayloadPacket(t, peerPort, localPort, tt.verificationTag, false, 1)
+			require.NoError(t, assoc.handleInbound(raw))
+
+			assoc.lock.RLock()
+			defer assoc.lock.RUnlock()
+			require.Equal(t, tt.expectAbort, assoc.willSendAbort)
+			if tt.expectAbort {
+				require.Equal(t, noUserData, assoc.willSendAbortCause.errorCauseCode())
+			}
+		})
+	}
+}
+
+func TestAssociationEmptyUserDataBundledWithAbort(t *testing.T) {
+	lim := test.TimeOut(time.Second * 10)
+	defer lim.Stop()
+
+	br := test.NewBridge()
+	a0, a1, err := createNewAssociationPair(br, ackModeNoDelay, 0)
+	require.NoError(t, err, "failed to create associations")
+	defer closeAssociationPair(br, a0, a1)
+
+	causes := captureAbortCauses(t, br, 1)
+	abortRaw, err := (&chunkAbort{}).marshal()
+	require.NoError(t, err)
+	require.True(t, br.Push(marshalRawPacket(t, a0.sourcePort, a0.destinationPort, a0.peerVerificationTag,
+		emptyPayloadChunk(t, false, 1), abortRaw,
+	), 0))
+
+	// The peer's ABORT is still handled, and no ABORT is sent in response to it.
+	deadline := time.Now().Add(time.Second)
+	for a1.getState() != closed {
+		require.True(t, time.Now().Before(deadline), "timed out waiting for the ABORT to be handled")
+		br.Tick()
+		time.Sleep(10 * time.Millisecond)
+	}
+	br.Tick()
+
+	a1.lock.RLock()
+	willSendAbort := a1.willSendAbort
+	a1.lock.RUnlock()
+	require.False(t, willSendAbort)
+	select {
+	case cause := <-causes:
+		require.Failf(t, "unexpected ABORT", "cause %x", cause)
+	default:
+	}
+}
+
+func TestAssociationEmptyUserDataBundledWithCookieAck(t *testing.T) {
+	const (
+		localPort uint16 = 5000
+		peerPort  uint16 = 5001
+		localTag  uint32 = 0x11111111
+	)
+	// RFC 9260 section 3.3.10.9: No User Data (9), length 8, TSN of the empty chunk.
+	expectedCause := []byte{0x00, 0x09, 0x00, 0x08, 0x00, 0x00, 0x00, 0x07}
+
+	cookieAckRaw, err := (&chunkCookieAck{}).marshal()
+	require.NoError(t, err)
+	emptyDataRaw := emptyPayloadChunk(t, false, 7)
+
+	tests := []struct {
+		name        string
+		chunks      [][]byte
+		expectAbort bool
+	}{
+		// The empty DATA arrives before the association is established, so it is dropped.
+		{name: "empty DATA first", chunks: [][]byte{emptyDataRaw, cookieAckRaw}},
+		{name: "COOKIE ACK first", chunks: [][]byte{cookieAckRaw, emptyDataRaw}, expectAbort: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assoc := createTestAssociation(t, Config{})
+			assoc.handshakeCompletedCh = make(chan error, 1)
+			assoc.sourcePort = localPort
+			assoc.destinationPort = peerPort
+			assoc.myVerificationTag = localTag
+			assoc.setState(cookieEchoed)
+
+			require.NoError(t, assoc.handleInbound(marshalRawPacket(t, peerPort, localPort, localTag, tt.chunks...)))
+
+			require.Equal(t, established, assoc.getState())
+			require.NoError(t, <-assoc.handshakeCompletedCh)
+
+			assoc.lock.RLock()
+			defer assoc.lock.RUnlock()
+			require.Equal(t, tt.expectAbort, assoc.willSendAbort)
+			if tt.expectAbort {
+				causeRaw, err := assoc.willSendAbortCause.marshal()
+				require.NoError(t, err)
+				require.Equal(t, expectedCause, causeRaw)
+			}
 		})
 	}
 }
@@ -1329,11 +1497,7 @@ func TestAssociationShutdownPrioritizedOverControlQueue(t *testing.T) {
 	require.Len(t, rawPackets, 3)
 	assert.True(t, assoc.t2Shutdown.isRunning())
 
-	expected := []chunk{
-		&chunkSelectiveAck{},
-		&chunkShutdown{},
-		&chunkCookieAck{},
-	}
+	expected := []chunk{&chunkSelectiveAck{}, &chunkShutdown{}, &chunkCookieAck{}}
 	for i, expectedChunk := range expected {
 		packet := &packet{}
 		require.NoError(t, packet.unmarshal(false, rawPackets[i]))
@@ -1618,10 +1782,7 @@ func TestAssociationSendsForwardTSNWhileDrainingShutdown(t *testing.T) {
 			})
 
 			assoc.lock.Lock()
-			err := assoc.finishAcknowledgement(
-				&chunkSelectiveAck{cumulativeTSNAck: 9},
-				acknowledgementResult{htna: 9},
-			)
+			err := assoc.finishAcknowledgement(&chunkSelectiveAck{cumulativeTSNAck: 9}, acknowledgementResult{htna: 9})
 			assoc.lock.Unlock()
 			require.NoError(t, err)
 			require.Equal(t, uint32(10), assoc.advancedPeerTSNAckPoint)
@@ -1780,13 +1941,7 @@ func TestAssociationInterleavingProtocolViolationWrongForwardTSNChunkType(t *tes
 			defer lim.Stop()
 
 			br := test.NewBridge()
-			a0, a1, err := createNewAssociationPairWithInterleaving(
-				br,
-				ackModeNoDelay,
-				0,
-				tt.clientInterleaving,
-				tt.serverInterleaving,
-			)
+			a0, a1, err := createNewAssociationPairWithInterleaving(br, ackModeNoDelay, 0, tt.clientInterleaving, tt.serverInterleaving)
 			require.NoError(t, err, "failed to create associations")
 			defer closeAssociationPair(br, a0, a1)
 
@@ -2105,16 +2260,14 @@ func TestAssocReliable(t *testing.T) { //nolint:maintidx
 		assert.NoError(t, err, "ReadSCTP failed")
 
 		assert.Equal(t, n, len(sbuf), "unexpected length of received data")
-		assert.Equal(t, uint32(0), binary.BigEndian.Uint32(buf[:n]),
-			"unexpected received data")
+		assert.Equal(t, uint32(0), binary.BigEndian.Uint32(buf[:n]), "unexpected received data")
 		assert.Equal(t, ppi, PayloadTypeWebRTCBinary, "unexpected ppi")
 
 		n, ppi, err = s1.ReadSCTP(buf)
 		assert.NoError(t, err, "ReadSCTP failed")
 
 		assert.Equal(t, n, len(sbuf), "unexpected length of received data")
-		assert.Equal(t, uint32(1), binary.BigEndian.Uint32(buf[:n]),
-			"unexpected received data")
+		assert.Equal(t, uint32(1), binary.BigEndian.Uint32(buf[:n]), "unexpected received data")
 		assert.Equal(t, ppi, PayloadTypeWebRTCBinary, "unexpected ppi")
 
 		br.Process()
@@ -2343,11 +2496,12 @@ func TestAssocReliable(t *testing.T) { //nolint:maintidx
 }
 
 func TestAssocUnreliable(t *testing.T) { //nolint:maintidx
+	const fragmentedMessageSize = 2000
 	// sbuf1, sbuf2:
 	//    large enough to be fragmented into two chunks and each chunks are
 	//    large enough not to be bundled
-	sbuf1 := make([]byte, 2000)
-	sbuf2 := make([]byte, 2000)
+	sbuf1 := make([]byte, fragmentedMessageSize)
+	sbuf2 := make([]byte, fragmentedMessageSize)
 	for i := range sbuf1 {
 		sbuf1[i] = byte(i & 0xff)
 	}
@@ -2417,13 +2571,15 @@ func TestAssocUnreliable(t *testing.T) { //nolint:maintidx
 		defer lim.Stop()
 
 		const si uint16 = 1
+		const receiveBufferSize = 8192
 		br := test.NewBridge()
 
-		a0, a1, err := createNewAssociationPair(br, ackModeNoDelay, 0)
-		assert.NoError(t, err, "failed to create associations")
+		a0, a1, err := createNewAssociationPair(br, ackModeNoDelay, receiveBufferSize)
+		require.NoError(t, err, "failed to create associations")
+		defer closeAssociationPair(br, a0, a1)
 
 		s0, s1, err := establishSessionPair(br, a0, a1, si)
-		assert.NoError(t, err, "failed to establish session pair")
+		require.NoError(t, err, "failed to establish session pair")
 
 		// lock RTO value at 100 [msec]
 		a0.rtoMgr.setRTO(100.0, true)
@@ -2431,7 +2587,7 @@ func TestAssocUnreliable(t *testing.T) { //nolint:maintidx
 		// When we set the reliability value to 0 [times], then it will cause
 		// the chunk to be abandoned immediately after the first transmission.
 		s0.SetReliabilityParams(false, ReliabilityTypeRexmit, 0)
-		s1.SetReliabilityParams(false, ReliabilityTypeRexmit, 0) // doesn't matter
+		s1.SetReliabilityParams(true, ReliabilityTypeReliable, 0)
 
 		br.DropNextNWrites(0, 1) // drop the first fragment of the first chunk (second chunk should be sacked)
 
@@ -2445,20 +2601,18 @@ func TestAssocUnreliable(t *testing.T) { //nolint:maintidx
 		assert.Equal(t, len(sbuf2), n, "unexpected length of written data")
 
 		flushBuffers(br, a0, a1)
+		assert.Equal(t, uint32(receiveBufferSize-fragmentedMessageSize), a0.RWND(), "abandoned fragments should not occupy receive-window credit")
 
 		rbuf := make([]byte, 2000)
+		require.NoError(t, s1.SetReadDeadline(time.Now().Add(time.Second)))
 		n, ppi, err := s1.ReadSCTP(rbuf)
-		assert.NoError(t, err, "ReadSCTP failed")
+		require.NoError(t, err, "ReadSCTP failed")
 
 		// should receive the second one only
 		assert.Equal(t, sbuf2, rbuf[:n], "unexpected received data")
 		assert.Equal(t, ppi, PayloadTypeWebRTCBinary, "unexpected ppi")
 
-		br.Process()
-
-		assert.False(t, s0.reassemblyQueue.isReadable(), "should no longer be readable")
-		assert.Equal(t, 0, len(s0.reassemblyQueue.ordered), "should be nothing in the ordered queue")
-		closeAssociationPair(br, a0, a1)
+		assert.Zero(t, s1.getNumBytesInReassemblyQueue())
 	})
 
 	t.Run("Rexmit unordered no fragment", func(t *testing.T) { // nolint:dupl
@@ -2513,18 +2667,22 @@ func TestAssocUnreliable(t *testing.T) { //nolint:maintidx
 		defer lim.Stop()
 
 		const si uint16 = 1
+		const receiveBufferSize = 8192
 		br := test.NewBridge()
 
-		a0, a1, err := createNewAssociationPair(br, ackModeNoDelay, 0)
-		assert.NoError(t, err, "failed to create associations")
+		a0, a1, err := createNewAssociationPair(br, ackModeNoDelay, receiveBufferSize)
+		require.NoError(t, err, "failed to create associations")
+		defer closeAssociationPair(br, a0, a1)
 
 		s0, s1, err := establishSessionPair(br, a0, a1, si)
-		assert.NoError(t, err, "failed to establish session pair")
+		require.NoError(t, err, "failed to establish session pair")
 
 		// When we set the reliability value to 0 [times], then it will cause
 		// the chunk to be abandoned immediately after the first transmission.
 		s0.SetReliabilityParams(true, ReliabilityTypeRexmit, 0)
-		s1.SetReliabilityParams(true, ReliabilityTypeRexmit, 0) // doesn't matter
+		s1.SetReliabilityParams(false, ReliabilityTypeReliable, 0)
+
+		br.DropNextNWrites(0, 1)
 
 		var n int
 		n, err = s0.WriteSCTP(sbuf1, PayloadTypeWebRTCBinary)
@@ -2535,24 +2693,19 @@ func TestAssocUnreliable(t *testing.T) { //nolint:maintidx
 		assert.NoError(t, err)
 		assert.Equal(t, len(sbuf2), n, "unexpected length of written data")
 
-		time.Sleep(10 * time.Millisecond)
-		br.Drop(0, 0, 2) // drop the second fragment of the first chunk (second chunk should be sacked)
 		flushBuffers(br, a0, a1)
+		assert.Equal(t, uint32(receiveBufferSize-fragmentedMessageSize), a0.RWND(), "abandoned fragments should not occupy receive-window credit")
 
 		rbuf := make([]byte, 2000)
+		require.NoError(t, s1.SetReadDeadline(time.Now().Add(time.Second)))
 		n, ppi, err := s1.ReadSCTP(rbuf)
-		assert.NoError(t, err, "ReadSCTP failed")
+		require.NoError(t, err, "ReadSCTP failed")
 
 		// should receive the second one only
 		assert.Equal(t, sbuf2, rbuf[:n], "unexpected received data")
 		assert.Equal(t, ppi, PayloadTypeWebRTCBinary, "unexpected ppi")
 
-		br.Process()
-
-		assert.False(t, s0.reassemblyQueue.isReadable(), "should no longer be readable")
-		assert.Equal(t, 0, len(s0.reassemblyQueue.unordered), "should be nothing in the unordered queue")
-		assert.Equal(t, 0, len(s0.reassemblyQueue.unorderedChunks), "should be nothing in the unorderedChunks list")
-		closeAssociationPair(br, a0, a1)
+		assert.Zero(t, s1.getNumBytesInReassemblyQueue())
 	})
 
 	t.Run("Timed ordered", func(t *testing.T) { // nolint:dupl
@@ -3225,6 +3378,150 @@ func TestCreateIForwardTSN(t *testing.T) {
 	})
 }
 
+func TestAssociationForwardTSNBeforeStreamData(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		interleaving bool
+	}{
+		{name: "DATA"},
+		{name: "I-DATA", interleaving: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lim := test.TimeOut(10 * time.Second)
+			defer lim.Stop()
+
+			br := test.NewBridge()
+			sender, receiver, err := createNewAssociationPairWithInterleaving(br, ackModeNoDelay, 0, tc.interleaving, tc.interleaving)
+			require.NoError(t, err)
+			defer closeAssociationPair(br, sender, receiver)
+			sender.rtoMgr.setRTO(100, true)
+
+			outbound, err := sender.OpenStream(1, PayloadTypeWebRTCBinary)
+			require.NoError(t, err)
+			outbound.SetReliabilityParams(false, ReliabilityTypeRexmit, 0)
+			for _, msg := range []string{"first", "second"} {
+				br.DropNextNWrites(0, 1)
+				_, err = outbound.WriteSCTP([]byte(msg), PayloadTypeWebRTCBinary)
+				require.NoError(t, err)
+				flushBuffers(br, sender, receiver)
+			}
+			assert.Empty(t, receiver.acceptCh, "forwarding alone should not offer a stream")
+
+			outbound.SetReliabilityParams(false, ReliabilityTypeReliable, 0)
+			const message = "received"
+			_, err = outbound.WriteSCTP([]byte(message), PayloadTypeWebRTCBinary)
+			require.NoError(t, err)
+			flushBuffers(br, sender, receiver)
+
+			inbound, err := receiver.AcceptStream()
+			require.NoError(t, err)
+			require.NoError(t, inbound.SetReadDeadline(time.Now().Add(time.Second)))
+			buf := make([]byte, len(message))
+			n, ppid, err := inbound.ReadSCTP(buf)
+			require.NoError(t, err)
+			assert.Equal(t, message, string(buf[:n]))
+			assert.Equal(t, PayloadTypeWebRTCBinary, ppid)
+		})
+	}
+}
+
+func TestAssociationForwardTSNForUnopenedStream(t *testing.T) {
+	const (
+		resetSID    uint16 = 3
+		unopenedSID uint16 = 100
+		skipped            = 7
+	)
+
+	for _, tc := range []struct {
+		name         string
+		interleaving bool
+	}{
+		{name: "DATA"},
+		{name: "I-DATA", interleaving: true},
+	} {
+		// forward advances the cumulative TSN by one and skips through `skipped` on each stream.
+		forward := func(assoc *Association, identifiers ...uint16) {
+			newCumulativeTSN := assoc.peerLastTSN() + 1
+			if tc.interleaving {
+				chunk := &chunkIForwardTSN{newCumulativeTSN: newCumulativeTSN}
+				for _, identifier := range identifiers {
+					chunk.streams = append(chunk.streams, chunkIForwardTSNStream{
+						identifier: identifier, messageIdentifier: skipped,
+					})
+				}
+				assoc.handleIForwardTSN(chunk)
+
+				return
+			}
+			chunk := &chunkForwardTSN{newCumulativeTSN: newCumulativeTSN}
+			for _, identifier := range identifiers {
+				chunk.streams = append(chunk.streams, chunkForwardTSNStream{identifier: identifier, sequence: skipped})
+			}
+			assoc.handleForwardTSN(chunk)
+		}
+		nextSequence := func(stream *Stream) uint32 {
+			if tc.interleaving {
+				return stream.reassemblyQueue.nextMID
+			}
+
+			return uint32(stream.reassemblyQueue.nextSSN)
+		}
+		newAssociation := func(t *testing.T) *Association {
+			t.Helper()
+
+			assoc := createTestAssociation(t, Config{})
+			assoc.useForwardTSN = !tc.interleaving
+			assoc.useIForwardTSN = tc.interleaving
+			assoc.lock.Lock()
+			t.Cleanup(assoc.lock.Unlock)
+
+			return assoc
+		}
+
+		t.Run(tc.name+" above the peer's inbound stream count", func(t *testing.T) {
+			assoc := newAssociation(t)
+			// The peer can send on more streams than it accepts.
+			assoc.myMaxNumInboundStreams = 16
+
+			forward(assoc, unopenedSID)
+
+			stream := assoc.getOrCreateStream(unopenedSID, false, PayloadTypeWebRTCBinary)
+			require.NotNil(t, stream)
+			assert.Equal(t, uint32(skipped+1), nextSequence(stream))
+		})
+
+		t.Run(tc.name+" repeated after an inbound reset", func(t *testing.T) {
+			assoc := newAssociation(t)
+			require.NotNil(t, assoc.createStream(resetSID, false))
+
+			forward(assoc, resetSID)
+			resetRequest := &paramOutgoingResetRequest{
+				reconfigRequestSequenceNumber: 1,
+				senderLastTSN:                 assoc.peerLastTSN(),
+				streamIdentifiers:             []uint16{resetSID},
+			}
+			require.NotNil(t, assoc.resetStreamsIfAny(resetRequest))
+			require.NotContains(t, assoc.streams, resetSID)
+
+			// The peer missed the SACK, so its next FORWARD-TSN repeats the
+			// entry for the stream it has since reset.
+			forward(assoc, resetSID, unopenedSID)
+
+			recreated := assoc.getOrCreateStream(resetSID, false, PayloadTypeWebRTCBinary)
+			require.NotNil(t, recreated)
+			assert.Zero(t, nextSequence(recreated), "an entry from before the reset should not skip new messages")
+
+			unopened := assoc.getOrCreateStream(unopenedSID, false, PayloadTypeWebRTCBinary)
+			require.NotNil(t, unopened)
+			assert.Equal(t, uint32(skipped+1), nextSequence(unopened))
+
+			// Once the stream exists again, later entries apply to it as usual.
+			forward(assoc, resetSID)
+			assert.Equal(t, uint32(skipped+1), nextSequence(recreated))
+		})
+	}
+}
+
 func TestHandleForwardTSN(t *testing.T) {
 	loggerFactory := logging.NewDefaultLoggerFactory()
 
@@ -3482,18 +3779,13 @@ func TestHandleIForwardTSN(t *testing.T) {
 
 		assert.Len(t, unorderedStream.reassemblyQueue.unorderedMID, 2, "should keep complete unordered MIDs")
 		assert.Equal(t, uint32(1), unorderedStream.reassemblyQueue.unorderedMID[0].mid, "unexpected first unordered MID kept")
-		assert.Equal(
-			t, uint32(4), unorderedStream.reassemblyQueue.unorderedMID[1].mid, "unexpected second unordered MID kept",
-		)
+		assert.Equal(t, uint32(4), unorderedStream.reassemblyQueue.unorderedMID[1].mid, "unexpected second unordered MID kept")
 		_, ok = unorderedStream.reassemblyQueue.unorderedMIDMap[2]
 		assert.False(t, ok, "forwarded incomplete unordered MID should be removed from the map")
 		assert.Len(t, unorderedStream.reassemblyQueue.unorderedMIDMap, 1, "should only keep newer incomplete unordered MID")
 		_, ok = unorderedStream.reassemblyQueue.unorderedMIDMap[5]
 		assert.True(t, ok, "newer incomplete unordered MID should remain mapped")
-		assert.Equal(
-			t, 12, unorderedStream.reassemblyQueue.getNumBytes(),
-			"only incomplete forwarded unordered MID bytes should be removed",
-		)
+		assert.Equal(t, 12, unorderedStream.reassemblyQueue.getNumBytes(), "only incomplete forwarded unordered MID bytes should be removed")
 		assert.True(t, unorderedStream.reassemblyQueue.isReadable(), "complete unordered MID should remain readable")
 
 		_, ok = untouchedStream.reassemblyQueue.orderedMIDMap[1]
@@ -4110,12 +4402,10 @@ func TestAssocCongestionControl(t *testing.T) { //nolint:cyclop,maintidx
 
 		// With RACK enabled, recovery may happen without classic fast retransmit.
 		// Require recovery before RTO; allow FR count to be 0 or 1.
-		assert.Zero(t, a0.stats.getNumT3Timeouts(),
-			"recovery should complete before any T3 RTO")
+		assert.Zero(t, a0.stats.getNumT3Timeouts(), "recovery should complete before any T3 RTO")
 
 		fr := a0.stats.getNumFastRetrans()
-		assert.Truef(t, fr == 0 || fr == 1,
-			"expected fast retrans 0 or 1 (RACK may bypass FR), got %d", fr)
+		assert.Truef(t, fr == 0 || fr == 1, "expected fast retrans 0 or 1 (RACK may bypass FR), got %d", fr)
 
 		closeAssociationPair(br, a0, a1)
 	})
@@ -4368,12 +4658,7 @@ func TestAssocDelayedAck(t *testing.T) {
 		t.Logf("nAckTimeouts: %d\n", a1.stats.getNumAckTimeouts())
 
 		assert.Equal(t, uint64(1), a1.stats.getNumDATAs(), "DATA chunk count mismatch")
-		assert.Equal(
-			t,
-			a0.stats.getNumSACKsReceived(),
-			a1.stats.getNumDATAs(),
-			"sack count should be equal to the number of data chunks",
-		)
+		assert.Equal(t, a0.stats.getNumSACKsReceived(), a1.stats.getNumDATAs(), "sack count should be equal to the number of data chunks")
 		assert.Equal(t, uint64(1), a1.stats.getNumAckTimeouts(), "ackTimeout count mismatch")
 		assert.Equal(t, uint64(0), a0.stats.getNumT3Timeouts(), "should be no retransmit")
 
@@ -4612,10 +4897,16 @@ func TestAssocResetResetsInterleavingCounters(t *testing.T) {
 	})
 
 	t.Run("inbound reset removes stream so recreated stream starts from zero", func(t *testing.T) {
-		const si uint16 = 1
+		const (
+			si            uint16 = 1
+			unopenedSID   uint16 = 2
+			unaffectedSID uint16 = 3
+		)
 		assoc := &Association{
 			payloadQueue:        newReceivePayloadQueue(64),
 			streams:             map[uint16]*Stream{},
+			pendingInboundSSNs:  map[uint16]uint16{unopenedSID: 5, unaffectedSID: 3},
+			pendingInboundMIDs:  map[uint16]uint32{unopenedSID: 9, unaffectedSID: 4},
 			reconfigRequests:    map[uint32]*paramOutgoingResetRequest{},
 			log:                 logging.NewDefaultLoggerFactory().NewLogger("sctp-test"),
 			sourcePort:          5000,
@@ -4634,7 +4925,7 @@ func TestAssocResetResetsInterleavingCounters(t *testing.T) {
 		resetRequest := &paramOutgoingResetRequest{
 			reconfigRequestSequenceNumber: 1,
 			senderLastTSN:                 0,
-			streamIdentifiers:             []uint16{si},
+			streamIdentifiers:             []uint16{si, unopenedSID},
 		}
 		assoc.reconfigRequests[resetRequest.reconfigRequestSequenceNumber] = resetRequest
 
@@ -4643,6 +4934,9 @@ func TestAssocResetResetsInterleavingCounters(t *testing.T) {
 		assoc.lock.Unlock()
 		require.NotNil(t, resp)
 		require.NotContains(t, assoc.streams, si, "inbound reset should remove the visible stream")
+		assert.Equal(t, map[uint16]uint16{unaffectedSID: 3}, assoc.pendingInboundSSNs)
+		assert.Equal(t, map[uint16]uint32{unaffectedSID: 4}, assoc.pendingInboundMIDs)
+		assert.Equal(t, map[uint16]struct{}{si: {}, unopenedSID: {}}, assoc.resetInboundStreams)
 
 		stream.lock.RLock()
 		assert.Equal(t, io.EOF, stream.readErr, "inbound reset should close reads on the old stream")
@@ -4656,6 +4950,80 @@ func TestAssocResetResetsInterleavingCounters(t *testing.T) {
 		assert.Equal(t, uint32(0), recreated.nextOrderedMID, "recreated ordered MID should start at zero")
 		assert.Equal(t, uint32(0), recreated.nextUnorderedMID, "recreated unordered MID should start at zero")
 	})
+}
+
+func TestReconfigRequestLimitAcrossTSNWraparound(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		peerLastTSN   uint32
+		senderLastTSN uint32
+		expectedErr   error
+	}{
+		{"future TSN", math.MaxUint32, 0, ErrTooManyReconfigRequests},
+		{"acknowledged TSN", 0, math.MaxUint32, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assoc := createTestAssociation(t, Config{})
+			assoc.payloadQueue.init(tc.peerLastTSN)
+			for sequence := range maxReconfigRequests {
+				sequenceNumber := uint32(sequence)
+				assoc.reconfigRequests[sequenceNumber] = &paramOutgoingResetRequest{
+					reconfigRequestSequenceNumber: sequenceNumber,
+					senderLastTSN:                 tc.peerLastTSN + 1,
+				}
+			}
+
+			request := &paramOutgoingResetRequest{
+				reconfigRequestSequenceNumber: maxReconfigRequests,
+				senderLastTSN:                 tc.senderLastTSN,
+			}
+			reply, err := assoc.handleReconfigParam(request)
+			if tc.expectedErr != nil {
+				require.ErrorIs(t, err, tc.expectedErr)
+				require.Nil(t, reply)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, reply)
+			}
+			require.Len(t, assoc.reconfigRequests, maxReconfigRequests)
+			require.NotContains(t, assoc.reconfigRequests, request.reconfigRequestSequenceNumber)
+		})
+	}
+}
+
+func TestDeferredResetRespondsOnCompletion(t *testing.T) {
+	assoc := createTestAssociation(t, Config{})
+	assoc.payloadQueue.init(math.MaxUint32 - 1)
+
+	request := &paramOutgoingResetRequest{
+		reconfigRequestSequenceNumber: 1,
+		senderLastTSN:                 0,
+	}
+	reply, err := assoc.handleReconfigParam(request)
+	require.NoError(t, err)
+	require.NotNil(t, reply)
+	require.Len(t, reply.chunks, 1)
+	progressChunk, ok := reply.chunks[0].(*chunkReconfig)
+	require.True(t, ok)
+	progress, ok := progressChunk.paramA.(*paramReconfigResponse)
+	require.True(t, ok)
+	require.Equal(t, reconfigResultInProgress, progress.result)
+
+	require.True(t, assoc.payloadQueue.push(math.MaxUint32))
+	require.Empty(t, assoc.handlePeerLastTSNAndAcknowledgement(false))
+	require.Contains(t, assoc.reconfigRequests, request.reconfigRequestSequenceNumber)
+
+	require.True(t, assoc.payloadQueue.push(0))
+	replies := assoc.handlePeerLastTSNAndAcknowledgement(false)
+	require.Len(t, replies, 1)
+	require.Len(t, replies[0].chunks, 1)
+	completionChunk, ok := replies[0].chunks[0].(*chunkReconfig)
+	require.True(t, ok)
+	response, ok := completionChunk.paramA.(*paramReconfigResponse)
+	require.True(t, ok)
+	require.Equal(t, reconfigResultSuccessPerformed, response.result)
+	require.Equal(t, request.reconfigRequestSequenceNumber, response.reconfigResponseSequenceNumber)
+	require.Empty(t, assoc.reconfigRequests)
 }
 
 func TestAssocAbort(t *testing.T) {
@@ -5276,11 +5644,7 @@ func createAssociationPair(udpConn1 net.Conn, udpConn2 net.Conn) (*Association, 
 }
 
 //nolint:cyclop
-func createAssociationPairWithConfig(
-	udpConn1 net.Conn,
-	udpConn2 net.Conn,
-	config Config,
-) (*Association, *Association, error) {
+func createAssociationPairWithConfig(udpConn1 net.Conn, udpConn2 net.Conn, config Config) (*Association, *Association, error) {
 	loggerFactory := logging.NewDefaultLoggerFactory()
 
 	a1Chan := make(chan any)
@@ -5738,14 +6102,7 @@ func TestAssociationFastRtxWnd(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	require.Eventuallyf(
-		t,
-		func() bool { return dropCounter.Load() >= 15 },
-		5*time.Second,
-		10*time.Millisecond,
-		"drop %d",
-		dropCounter.Load(),
-	)
+	require.Eventuallyf(t, func() bool { return dropCounter.Load() >= 15 }, 5*time.Second, 10*time.Millisecond, "drop %d", dropCounter.Load())
 
 	require.Zero(t, a1.stats.getNumFastRetrans())
 	require.False(t, a1.inFastRecovery)
@@ -5984,11 +6341,13 @@ func TestAssociation_HandlePacketInCookieWaitState(t *testing.T) {
 			// Prevent "use of close network connection" error on close.
 			skipClose: true,
 		},
-		"CoockeEcho": {
+		"CookieEcho": {
 			inputPacket: &packet{
 				sourcePort:      1,
 				destinationPort: 1,
-				chunks:          []chunk{&chunkCookieEcho{}},
+				chunks: []chunk{&chunkCookieEcho{
+					cookie: []byte{0x01},
+				}},
 			},
 		},
 		"HeartBeat": {
@@ -6002,7 +6361,11 @@ func TestAssociation_HandlePacketInCookieWaitState(t *testing.T) {
 			inputPacket: &packet{
 				sourcePort:      1,
 				destinationPort: 1,
-				chunks:          []chunk{&chunkPayloadData{}},
+				chunks: []chunk{&chunkPayloadData{
+					beginningFragment: true,         // B = 1
+					endingFragment:    true,         // E = 1
+					userData:          []byte{0x00}, // L > 0
+				}},
 			},
 		},
 		"Sack": {
@@ -6041,7 +6404,9 @@ func TestAssociation_HandlePacketInCookieWaitState(t *testing.T) {
 			inputPacket: &packet{
 				sourcePort:      1,
 				destinationPort: 1,
-				chunks:          []chunk{&chunkError{}},
+				chunks: []chunk{&chunkError{
+					errorCauses: []errorCause{&errorCauseUnrecognizedChunkType{}},
+				}},
 			},
 		},
 		"Shutdown": {
@@ -6132,6 +6497,11 @@ func TestAssociation_Abort(t *testing.T) {
 	assert.ErrorContains(t, err, "(User Initiated Abort: 1234)")
 	assert.ErrorIs(t, err, ErrChunk)
 	assert.ErrorIs(t, err, ErrUserInitiatedAbort)
+
+	// a2 is already closed, Abort has nothing to wait for.
+	start := time.Now()
+	a2.Abort("5678")
+	assert.Less(t, time.Since(start), 200*time.Millisecond)
 }
 
 // clientContextConn signals when the handshake starts and can block deadline updates.
@@ -6902,12 +7272,7 @@ func TestRACK_SuppressReoWndDuringRecovery_NoReorderingSeen(t *testing.T) {
 	assoc.rack.rackMinRTTWnd.Push(now, 120*time.Millisecond)
 
 	assoc.onRackAfterSACK(false, time.Time{}, 0, &chunkSelectiveAck{})
-	assert.Equal(
-		t,
-		30*time.Millisecond,
-		assoc.rackReoWnd,
-		"reoWnd should re-initialize to base (minRTT/4) after first sample",
-	)
+	assert.Equal(t, 30*time.Millisecond, assoc.rackReoWnd, "reoWnd should re-initialize to base (minRTT/4) after first sample")
 }
 
 func TestRACK_ReoWndBoundedBySRTT(t *testing.T) {
@@ -7945,14 +8310,10 @@ func TestAssociationSNAPInvalidInit(t *testing.T) {
 	init, err := GenerateOutOfBandToken(tokenConfig)
 	assert.NoError(t, err)
 
-	_, err = ClientWithOptions(
-		WithNetConn(br.GetConn0()),
-		WithSNAP([]byte{1, 2}, init))
+	_, err = ClientWithOptions(WithNetConn(br.GetConn0()), WithSNAP([]byte{1, 2}, init))
 	assert.ErrorIs(t, err, ErrChunkHeaderTooSmall)
 
-	_, err = ClientWithOptions(
-		WithNetConn(br.GetConn1()),
-		WithSNAP(init, []byte{1, 2}))
+	_, err = ClientWithOptions(WithNetConn(br.GetConn1()), WithSNAP(init, []byte{1, 2}))
 	assert.ErrorIs(t, err, ErrChunkHeaderTooSmall)
 }
 
@@ -7977,19 +8338,11 @@ func TestAssociationSNAP(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	assocA, err := ClientContext(ctx,
-		WithName("a"),
-		WithNetConn(br.GetConn0()),
-		WithLoggerFactory(loggerFactory),
-		WithSNAP(initA, initB))
+	assocA, err := ClientContext(ctx, WithName("a"), WithNetConn(br.GetConn0()), WithLoggerFactory(loggerFactory), WithSNAP(initA, initB))
 	assert.NoError(t, err)
 	assert.NotNil(t, assocA)
 
-	assocB, err := ClientWithOptions(
-		WithName("b"),
-		WithNetConn(br.GetConn1()),
-		WithLoggerFactory(loggerFactory),
-		WithSNAP(initB, initA))
+	assocB, err := ClientWithOptions(WithName("b"), WithNetConn(br.GetConn1()), WithLoggerFactory(loggerFactory), WithSNAP(initB, initA))
 	assert.NoError(t, err)
 	assert.NotNil(t, assocB)
 
@@ -8085,19 +8438,11 @@ func TestAssociationSNAPInterleavingNegotiationPayloadChunkType(t *testing.T) {
 			remoteInit, err := GenerateOutOfBandToken(WithEnableInterleaving(tt.remoteInterleaving))
 			require.NoError(t, err)
 
-			assocA, err := ClientWithOptions(
-				WithName("a"),
-				WithNetConn(br.GetConn0()),
-				WithLoggerFactory(loggerFactory),
-				WithSNAP(localInit, remoteInit))
+			assocA, err := ClientWithOptions(WithName("a"), WithNetConn(br.GetConn0()), WithLoggerFactory(loggerFactory), WithSNAP(localInit, remoteInit))
 			require.NoError(t, err)
 			require.NotNil(t, assocA)
 
-			assocB, err := ClientWithOptions(
-				WithName("b"),
-				WithNetConn(br.GetConn1()),
-				WithLoggerFactory(loggerFactory),
-				WithSNAP(remoteInit, localInit))
+			assocB, err := ClientWithOptions(WithName("b"), WithNetConn(br.GetConn1()), WithLoggerFactory(loggerFactory), WithSNAP(remoteInit, localInit))
 			require.NoError(t, err)
 			require.NotNil(t, assocB)
 			defer closeAssociationPair(br, assocA, assocB)
@@ -8241,8 +8586,7 @@ func TestAssociationPeerRestartEndToEnd(t *testing.T) {
 			conn, err := net.DialUDP("udp4", local, remote)
 			require.NoError(t, err)
 			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
-			replacement, err := ClientWithOptions(WithNetConn(conn),
-				WithEnableInterleaving(interleaving), WithEnableZeroChecksum(zeroChecksum))
+			replacement, err := ClientWithOptions(WithNetConn(conn), WithEnableInterleaving(interleaving), WithEnableZeroChecksum(zeroChecksum))
 			require.NoError(t, err)
 			peer = replacement
 			require.NoError(t, conn.SetReadDeadline(time.Time{}))
@@ -8390,4 +8734,120 @@ func TestAssociation_StreamWriteRacingCloseIsNotQueuedAfterReset(t *testing.T) {
 	require.NoError(t, a1.Close())
 	require.NoError(t, a2.Close())
 	<-acceptDone
+}
+
+func TestAssociationHandleReconfig_InvalidCombination(t *testing.T) {
+	assoc := createTestAssociation(t, Config{})
+	assoc.setState(established)
+	t.Cleanup(assoc.closeAllTimers)
+
+	assoc.lock.Lock()
+	assoc.createStream(1, false)
+	peerLastTSN := assoc.peerLastTSN()
+	assoc.lock.Unlock()
+
+	// Two Outgoing SSN Reset Requests is not an allowed combination
+	// (RFC 6525 Section 3.1). Either request alone would reset stream 1.
+	reconfig := &chunkReconfig{
+		paramA: &paramOutgoingResetRequest{
+			reconfigRequestSequenceNumber: 1,
+			senderLastTSN:                 peerLastTSN,
+			streamIdentifiers:             []uint16{1},
+		},
+		paramB: &paramOutgoingResetRequest{
+			reconfigRequestSequenceNumber: 2,
+			senderLastTSN:                 peerLastTSN,
+			streamIdentifiers:             []uint16{1},
+		},
+	}
+	require.NoError(t, assoc.handleChunk(&packet{chunks: []chunk{reconfig}}, reconfig))
+
+	assoc.lock.RLock()
+	assert.Contains(t, assoc.streams, uint16(1), "rejected RE-CONFIG must not reset streams")
+	assert.Empty(t, assoc.reconfigRequests, "rejected RE-CONFIG must not record requests")
+	assoc.lock.RUnlock()
+
+	rawPackets, ok := assoc.gatherOutbound()
+	require.True(t, ok)
+	require.Len(t, rawPackets, 1)
+
+	pkt := &packet{}
+	require.NoError(t, pkt.unmarshal(false, rawPackets[0]))
+	require.Len(t, pkt.chunks, 1)
+	errChunk, ok := pkt.chunks[0].(*chunkError)
+	require.True(t, ok, "expected ERROR chunk, got %T", pkt.chunks[0])
+	require.Len(t, errChunk.errorCauses, 1)
+	assert.Equal(t, protocolViolation, errChunk.errorCauses[0].errorCauseCode())
+}
+
+func TestAssociationHandleReconfig_ResponseAndRequest(t *testing.T) {
+	newResponse := func() *paramReconfigResponse {
+		return &paramReconfigResponse{
+			reconfigResponseSequenceNumber: 7,
+			result:                         reconfigResultSuccessPerformed,
+		}
+	}
+	newRequest := func(peerLastTSN uint32) *paramOutgoingResetRequest {
+		return &paramOutgoingResetRequest{
+			reconfigRequestSequenceNumber: 1,
+			senderLastTSN:                 peerLastTSN,
+			streamIdentifiers:             []uint16{1},
+		}
+	}
+
+	for name, build := range map[string]func(peerLastTSN uint32) *chunkReconfig{
+		"response, request": func(peerLastTSN uint32) *chunkReconfig {
+			return &chunkReconfig{paramA: newResponse(), paramB: newRequest(peerLastTSN)}
+		},
+		"request, response": func(peerLastTSN uint32) *chunkReconfig {
+			return &chunkReconfig{paramA: newRequest(peerLastTSN), paramB: newResponse()}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assoc := createTestAssociation(t, Config{})
+			assoc.setState(established)
+			t.Cleanup(assoc.closeAllTimers)
+
+			assoc.lock.Lock()
+			defer assoc.lock.Unlock()
+
+			assoc.createStream(1, false)
+			assoc.reconfigs[7] = &chunkReconfig{paramA: &paramOutgoingResetRequest{reconfigRequestSequenceNumber: 7}}
+
+			packets, err := assoc.handleReconfig(build(assoc.peerLastTSN()))
+			require.NoError(t, err)
+
+			assert.NotContains(t, assoc.reconfigs, uint32(7), "response must complete our request")
+			assert.NotContains(t, assoc.streams, uint16(1), "request must reset the peer's stream")
+
+			require.Len(t, packets, 1)
+			require.Len(t, packets[0].chunks, 1)
+			reply, ok := packets[0].chunks[0].(*chunkReconfig)
+			require.True(t, ok)
+			resp, ok := reply.paramA.(*paramReconfigResponse)
+			require.True(t, ok)
+			assert.Equal(t, uint32(1), resp.reconfigResponseSequenceNumber)
+			assert.Equal(t, reconfigResultSuccessPerformed, resp.result)
+		})
+	}
+}
+
+func TestAssociationHandleReconfig_TwoResponses(t *testing.T) {
+	assoc := createTestAssociation(t, Config{})
+	assoc.setState(established)
+	t.Cleanup(assoc.closeAllTimers)
+
+	assoc.lock.Lock()
+	defer assoc.lock.Unlock()
+
+	assoc.reconfigs[7] = &chunkReconfig{paramA: &paramOutgoingResetRequest{reconfigRequestSequenceNumber: 7}}
+	assoc.reconfigs[8] = &chunkReconfig{paramA: &paramOutgoingResetRequest{reconfigRequestSequenceNumber: 8}}
+
+	packets, err := assoc.handleReconfig(&chunkReconfig{
+		paramA: &paramReconfigResponse{reconfigResponseSequenceNumber: 7, result: reconfigResultSuccessPerformed},
+		paramB: &paramReconfigResponse{reconfigResponseSequenceNumber: 8, result: reconfigResultSuccessPerformed},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, packets)
+	assert.Empty(t, assoc.reconfigs)
 }
